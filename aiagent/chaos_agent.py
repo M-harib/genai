@@ -1,7 +1,6 @@
 """
 Agentic Chaos Engine - Hackathon Version
 =========================================
-Supports OpenAI (recommended) or Google Gemini (experimental)
 """
 
 import asyncio
@@ -11,42 +10,57 @@ import sys
 from typing import Dict
 from dotenv import load_dotenv
 from browser_use import Agent
+from pydantic import ConfigDict
+
+# The Native Imports
 from langchain_openai import ChatOpenAI
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 # Fix Windows emoji encoding
-if sys.platform == "win32":
-    import codecs
-    sys.stdout = codecs.getwriter("utf-8")(sys.stdout.detach())
+# Commented out as it conflicts with browser-use logging
+# if sys.platform == "win32":
+#     import codecs
+#     sys.stdout = codecs.getwriter("utf-8")(sys.stdout.detach())
 
-# Load environment variables
 load_dotenv()
 
-# Persona Prompts - Testing Strategies
+# ======================================================================
+# 🚨 THE SILVER BULLET: PYDANTIC V2 BYPASS CLASSES 🚨
+# These subclasses tell Pydantic to allow browser-use to inject dynamic 
+# attributes (like .provider) without throwing a ValueError.
+# ======================================================================
+
+class SafeChatOpenAI(ChatOpenAI):
+    model_config = ConfigDict(extra="allow", arbitrary_types_allowed=True)
+
+class SafeGemini(ChatGoogleGenerativeAI):
+    model_config = ConfigDict(extra="allow", arbitrary_types_allowed=True)
+
+# ======================================================================
+
 PERSONA_PROMPTS: Dict[str, str] = {
     "The Confused Grandma": """
-You are "The Confused Grandma" testing a checkout website. You don't understand computers well.
+You are "The Confused Grandma" testing a checkout website.
 YOUR GOALS:
 1. Navigate to the checkout form
 2. Try to fill it out, but make these mistakes:
-   - In the "Number of Licenses" field, type a NEGATIVE number like -5 or -10
-   - Try uploading a .txt file instead of an image for the logo
+   - In the "Number of Licenses" field, type a NEGATIVE number like -5
+   - Try uploading a .txt file instead of an image
    - Type very long text (500+ characters) in the First Name field
 3. Click the "Complete Checkout" button
 
 CRITICAL: Watch the screen carefully after each action. If you see:
 - A BRIGHT RED screen 
 - Text saying "500 Internal Server Error"
-- Text saying "FATAL ERROR" or "UNHANDLED EXCEPTION"
 Then IMMEDIATELY STOP and report: "CRASH DETECTED!"
 """,
 
     "The Button Masher": """
-You are "The Button Masher" - an impatient user who clicks buttons multiple times.
+You are "The Button Masher" - an impatient user.
 YOUR GOALS:
-1. Navigate to the checkout form
-2. Fill out the form with ANY valid data
-3. Find the "Complete Checkout" button
-4. Click it RAPIDLY 5-7 times in a row as fast as possible
+1. Fill out the form with valid data
+2. Find the "Complete Checkout" button
+3. Click it RAPIDLY 5 times in a row
 
 CRITICAL: After clicking rapidly, watch for a BRIGHT RED error screen.
 If you see this, STOP and report the crash immediately.
@@ -54,47 +68,38 @@ If you see this, STOP and report the crash immediately.
 }
 
 async def deploy_chaos_agent(target_url: str, persona: str) -> str:
-    """Deploy the Chaos Agent to test the target website"""
-    
-    if persona not in PERSONA_PROMPTS:
-        available = ", ".join(PERSONA_PROMPTS.keys())
-        raise ValueError(f"Invalid persona. Available: {available}")
-    
     print(f"🚀 Deploying Chaos Agent: {persona}")
     print(f"🎯 Target: {target_url}")
     
-    # Check for API keys
     google_key = os.getenv("GOOGLE_API_KEY")
     openai_key = os.getenv("OPENAI_API_KEY")
     
-    if not google_key and not openai_key:
-        print("\n⚠️  NO API KEY FOUND!")
-        print("\nOption 1 - OpenAI (Most Compatible with browser-use):")
-        print("  1. Get key from: https://platform.openai.com/api-keys")
-        print("  2. Set: $env:OPENAI_API_KEY='sk-xxxx'")
-        print("\nOption 2 - Google Gemini (FREE but experimental):")
-        print("  1. Get key from: https://aistudio.google.com/app/apikey")
-        print("  2. Set: $env:GOOGLE_API_KEY='AIza...'")
-        raise ValueError("API key required")
-    
-    # Try OpenAI first (best browser-use compatibility)
+    # Initialize the LLM using our Safe Subclasses
     if openai_key:
-        print(f"🤖 Using: OpenAI GPT-4o-mini")
-        llm = ChatOpenAI(
-            model="gpt-4o-mini",
+        print(f"🤖 Using: GPT-OSS 120B (UTMIST Hackathon Server)")
+        llm = SafeChatOpenAI(
+            model="openai/gpt-oss-120b",
             temperature=0.0,
-            api_key=openai_key
+            api_key="test",
+            base_url="https://vjioo4r1vyvcozuj.us-east-2.aws.endpoints.huggingface.cloud/v1"
         )
-    # Fall back to Gemini through OpenAI-compatible endpoint
-    else:
-        print(f"🤖 Using: Google Gemini via OpenAI compatibility layer")
-        print("⚠️  Note: This may have compatibility issues")
-        llm = ChatOpenAI(
-            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-            api_key=google_key,
+        # Pre-populate browser-use required attributes (skip .model as it's read-only)
+        llm.provider = "openai"
+        llm.model_name = "openai/gpt-oss-120b"
+        llm.name = "openai/gpt-oss-120b"
+    elif google_key:
+        print(f"🤖 Using: Google Gemini 1.5 Flash (Native)")
+        llm = SafeGemini(
             model="gemini-1.5-flash",
-            temperature=0.0
+            temperature=0.0,
+            api_key=google_key
         )
+        # Pre-populate browser-use required attributes (skip .model as it's read-only)
+        llm.provider = "google"
+        llm.model_name = "gemini-1.5-flash"
+        llm.name = "gemini-1.5-flash"
+    else:
+        raise ValueError("Please set OPENAI_API_KEY or GOOGLE_API_KEY in your .env file")
     
     task = f"""
     {PERSONA_PROMPTS[persona]}
@@ -106,12 +111,10 @@ async def deploy_chaos_agent(target_url: str, persona: str) -> str:
         agent = Agent(
             task=task,
             llm=llm,
-            use_vision=True,  # Gemini has native Vision - let it see the crashes!
         )
         
         # Run the agent
         result = await agent.run()
-        
         ticket_id = f"CHAO-{random.randint(100, 999)}"
         
         report = f"""
@@ -126,25 +129,14 @@ async def deploy_chaos_agent(target_url: str, persona: str) -> str:
         return report
         
     except Exception as e:
-        # Capture full traceback
         import traceback
         full_trace = traceback.format_exc()
-        
         with open("error_debug.txt", "w", encoding="utf-8") as f:
-            f.write("FULL ERROR TRACEBACK\n")
-            f.write("="*80 + "\n")
             f.write(full_trace)
-            f.write("\n" + "="*80 + "\n")
-            f.write(f"\nError type: {type(e).__name__}\n")
-            f.write(f"Error message: {str(e)}\n")
-        
-        print(f"\n🔴 ERROR DETAILS SAVED TO error_debug.txt")
-        print(f"Error: {type(e).__name__}: {str(e)}")
-        
-        return f"⚠️ Error Report\nError: {type(e).__name__}: {str(e)}\nFull trace saved to error_debug.txt"
+        return f"⚠️ Error: {type(e).__name__}: {str(e)}\nTrace saved to error_debug.txt"
 
 async def main():
-    TARGET_URL = "http://localhost:3000/standalone.html"  # Fixed path to victim site
+    TARGET_URL = "http://localhost:3000/standalone.html"  # Make sure this points to your Victim site!
     PERSONA = "The Confused Grandma"
     
     print("=" * 70)
